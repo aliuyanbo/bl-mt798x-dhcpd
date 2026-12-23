@@ -1,0 +1,112 @@
+name: XR30 BL2+FIP (ubootmod & nonmbm)
+
+on:
+  workflow_dispatch:
+    inputs:
+      variants:
+        description: "Build variants"
+        required: true
+        default: "both"
+        type: choice
+        options:
+          - both
+          - ubootmod
+          - nonmbm
+      version:
+        description: "ATF/U-Boot version"
+        required: true
+        default: "SP2"
+        type: choice
+        options:
+          - SP2
+          - 2025
+          - SP1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xr30-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y $(cat depends/ubuntu-22.04)
+
+      - name: Build CMCC XR30 BL2 + FIP
+        env:
+          VARIANTS: ${{ inputs.variants }}
+          SOC: mt7981
+          BOARD: cmcc_xr30
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          chmod +x build.sh
+
+          case "$VARIANTS" in
+            both)     variant_list="ubootmod nonmbm" ;;
+            ubootmod) variant_list="ubootmod" ;;
+            nonmbm)   variant_list="nonmbm" ;;
+            *) echo "Unsupported variant: $VARIANTS" >&2; exit 1 ;;
+          esac
+
+          rm -rf output
+          mkdir -p output
+          echo "Building CMCC XR30: version=$VERSION, variants=$variant_list"
+
+          for variant in $variant_list; do
+            echo "===== Building variant: $variant ====="
+            ./build.sh
+          done
+
+          file_count=$(find output -maxdepth 1 -type f | wc -l)
+          if [ "$file_count" -lt 2 ]; then
+            echo "Expected at least one BL2 and one FIP output, found $file_count" >&2
+            find output -maxdepth 1 -type f -ls
+            exit 1
+          fi
+
+          source_sha=$(git rev-parse HEAD)
+          {
+            echo "board=$BOARD"
+            echo "soc=$SOC"
+            echo "version=$VERSION"
+            echo "variants=$variant_list"
+            echo "source_sha=$source_sha"
+            echo "source_repo=https://github.com/Yuzhii0718/bl-mt798x-dhcpd"
+            echo "ubootmod=all-in-FIT/ITB OpenWrt/ImmortalWrt ubootmod layout"
+            echo "nonmbm=stock/custom raw bin layout, MTK-NMBM disabled"
+          } > output/BUILD_INFO.txt
+
+          (
+            cd output
+            find . -maxdepth 1 -type f \( -name '*.bin' -o -name '*.img' \) -print0 |
+              xargs -0 sha256sum > sha256sums.txt
+          )
+
+      - name: List outputs
+        run: |
+          set -euo pipefail
+          ls -lh output/
+          cat output/BUILD_INFO.txt
+          cat output/sha256sums.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cmcc-xr30-${{ inputs.version }}-${{ inputs.variants }}-${{ github.run_number }}
+          path: output/*
+          if-no-files-found: error
+          retention-days: 90
