@@ -62,12 +62,10 @@ jobs:
           set -euo pipefail
           chmod +x build.sh
 
-          case "$VARIANTS" in
             both)     variant_list="ubootmod nonmbm" ;;
             ubootmod) variant_list="ubootmod" ;;
             nonmbm)   variant_list="nonmbm" ;;
             *) echo "Unsupported variant: $VARIANTS" >&2; exit 1 ;;
-          esac
 
           rm -rf output
           mkdir -p output
@@ -134,13 +132,20 @@ jobs:
             exit 1
           fi
 
+          actual_variant_list="ubootmod nonmbm"
+          case "$VARIANTS" in
+            both) actual_variant_list="ubootmod nonmbm" ;;
+            ubootmod) actual_variant_list="ubootmod" ;;
+            nonmbm) actual_variant_list="nonmbm" ;;
+          esac
+
           {
             echo "# CMCC XR30 BL2 + FIP"
             echo ""
             echo "- Build date: $BUILD_DATE $BUILD_TIME Asia/Shanghai"
             echo "- Version: $VERSION"
             echo "- Requested variants: $VARIANTS"
-            echo "- Built variants: $variant_list_from_request"
+            echo "- Built variants: $actual_variant_list"
             echo "- Source commit: $SHORT_SHA"
             echo "- Board: CMCC XR30 / MT7981 / SPI-NAND"
             echo "- NMBM: disabled for both modern-itb and legacy-114m-raw"
@@ -159,14 +164,6 @@ jobs:
             echo "- Verify every binary with sha256sums.txt before use."
           } > release/RELEASE_NOTES.txt
 
-          # The heredoc above intentionally shows the requested value; replace it with the actual loop value.
-          actual_variant_list="ubootmod nonmbm"
-          case "$VARIANTS" in
-            both) actual_variant_list="ubootmod nonmbm" ;;
-            ubootmod) actual_variant_list="ubootmod" ;;
-            nonmbm) actual_variant_list="nonmbm" ;;
-          esac
-          sed -i "s/Built variants: .*/Built variants: $actual_variant_list/" release/RELEASE_NOTES.txt
 
           {
             echo "CMCC XR30 flashing guide"
@@ -184,17 +181,17 @@ jobs:
           } > release/FLASH_GUIDE.txt
 
           cat > release/BUILD_INFO.txt <<EOF
-board=cmcc_xr30
-soc=mt7981
-version=$VERSION
-requested_variants=$VARIANTS
-built_variants=$actual_variant_list
-source_sha=$SHORT_SHA
-source_repo=https://github.com/Yuzhii0718/bl-mt798x-dhcpd
-nmbm=disabled
-modern_itb=VARIANT=ubootmod
-legacy_114m_raw=VARIANT=nonmbm
-EOF
+          board=cmcc_xr30
+          soc=mt7981
+          version=$VERSION
+          requested_variants=$VARIANTS
+          built_variants=$actual_variant_list
+          source_sha=$SHORT_SHA
+          source_repo=https://github.com/Yuzhii0718/bl-mt798x-dhcpd
+          nmbm=disabled
+          modern_itb=VARIANT=ubootmod
+          legacy_114m_raw=VARIANT=nonmbm
+          EOF
 
           find release -maxdepth 1 -type f \( -name '*.bin' -o -name '*.img' \) -print0 |
             xargs -0 sha256sum > release/sha256sums.txt
