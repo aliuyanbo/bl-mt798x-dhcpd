@@ -68,7 +68,7 @@ jobs:
 
           for variant in $variant_list; do
             echo "===== Building variant: $variant ====="
-            ./build.sh
+            VARIANT="$variant" ./build.sh
           done
 
           file_count=$(find output -maxdepth 1 -type f | wc -l)
