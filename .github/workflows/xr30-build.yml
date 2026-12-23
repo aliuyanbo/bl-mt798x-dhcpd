@@ -1,4 +1,4 @@
-name: XR30 BL2+FIP (ubootmod & nonmbm)
+name: XR30 BL2+FIP Release (modern ITB & legacy 114M)
 
 on:
   workflow_dispatch:
@@ -21,9 +21,14 @@ on:
           - SP2
           - 2025
           - SP1
+      publish_release:
+        description: "Publish renamed outputs to Releases"
+        required: true
+        default: true
+        type: boolean
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: xr30-build-${{ github.ref }}
@@ -33,6 +38,8 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
+    env:
+      TZ: Asia/Shanghai
     steps:
       - name: Checkout fork
         uses: actions/checkout@v4
@@ -71,42 +78,157 @@ jobs:
             VARIANT="$variant" ./build.sh
           done
 
-          file_count=$(find output -maxdepth 1 -type f | wc -l)
-          if [ "$file_count" -lt 2 ]; then
-            echo "Expected at least one BL2 and one FIP output, found $file_count" >&2
-            find output -maxdepth 1 -type f -ls
+          echo "Built variants: $variant_list"
+
+      - name: Package dated release assets
+        id: package
+        env:
+          VARIANTS: ${{ inputs.variants }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          BUILD_DATE=$(date +%Y%m%d)
+          BUILD_TIME=$(date +%H%M)
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          RELEASE_TAG="xr30-${BUILD_DATE}-${BUILD_TIME}-r${GITHUB_RUN_NUMBER}"
+
+          rm -rf release
+          mkdir -p release
+
+          for f in output/*.bin output/*.img; do
+            [ -e "$f" ] || continue
+            base=$(basename "$f")
+            ext="${base##*.}"
+
+            role=unknown
+            case "$base" in
+              bl2-*) role=bl2 ;;
+              fip-*) role=fip ;;
+            esac
+
+            layout=unknown
+            case "$base" in
+              *-fit_*) layout=modern-itb ;;
+              *nonmbm*) layout=legacy-114m-raw ;;
+            esac
+
+            if [ "$role" = unknown ] || [ "$layout" = unknown ]; then
+              echo "Unable to classify output: $base" >&2
+              exit 1
+            fi
+
+            new_name="CMCC-XR30_${BUILD_DATE}${BUILD_TIME}_${VERSION}_${role}_${layout}_${SHORT_SHA}.${ext}"
+            cp -v "$f" "release/$new_name"
+          done
+
+          if [ "$VARIANTS" = "both" ]; then
+            min_files=4
+          else
+            min_files=2
+          fi
+
+          binary_count=$(find release -maxdepth 1 -type f \( -name '*.bin' -o -name '*.img' \) | wc -l)
+          if [ "$binary_count" -lt "$min_files" ]; then
+            echo "Expected at least $min_files firmware images, found $binary_count" >&2
+            find release -maxdepth 1 -type f -ls
             exit 1
           fi
 
-          source_sha=$(git rev-parse HEAD)
           {
-            echo "board=$BOARD"
-            echo "soc=$SOC"
-            echo "version=$VERSION"
-            echo "variants=$variant_list"
-            echo "source_sha=$source_sha"
-            echo "source_repo=https://github.com/Yuzhii0718/bl-mt798x-dhcpd"
-            echo "ubootmod=all-in-FIT/ITB OpenWrt/ImmortalWrt ubootmod layout"
-            echo "nonmbm=stock/custom raw bin layout, MTK-NMBM disabled"
-          } > output/BUILD_INFO.txt
+            echo "# CMCC XR30 BL2 + FIP"
+            echo ""
+            echo "- Build date: $BUILD_DATE $BUILD_TIME Asia/Shanghai"
+            echo "- Version: $VERSION"
+            echo "- Requested variants: $VARIANTS"
+            echo "- Built variants: $variant_list_from_request"
+            echo "- Source commit: $SHORT_SHA"
+            echo "- Board: CMCC XR30 / MT7981 / SPI-NAND"
+            echo "- NMBM: disabled for both modern-itb and legacy-114m-raw"
+            echo ""
+            echo "## Naming"
+            echo ""
+            echo "- modern-itb = VARIANT=ubootmod, OpenWrt/ImmortalWrt All-in-FIT/ITB layout"
+            echo "- legacy-114m-raw = VARIANT=nonmbm, traditional raw MTD/bin layout with 114M UBI"
+            echo "- bl2 = bootloader stage 2 image"
+            echo "- fip = U-Boot FIP image"
+            echo ""
+            echo "## Important"
+            echo ""
+            echo "- Do not mix BL2/FIP from different layouts."
+            echo "- Back up the full flash and factory partition before flashing."
+            echo "- Verify every binary with sha256sums.txt before use."
+          } > release/RELEASE_NOTES.txt
 
-          (
-            cd output
-            find . -maxdepth 1 -type f \( -name '*.bin' -o -name '*.img' \) -print0 |
-              xargs -0 sha256sum > sha256sums.txt
-          )
+          # The heredoc above intentionally shows the requested value; replace it with the actual loop value.
+          actual_variant_list="ubootmod nonmbm"
+          case "$VARIANTS" in
+            both) actual_variant_list="ubootmod nonmbm" ;;
+            ubootmod) actual_variant_list="ubootmod" ;;
+            nonmbm) actual_variant_list="nonmbm" ;;
+          esac
+          sed -i "s/Built variants: .*/Built variants: $actual_variant_list/" release/RELEASE_NOTES.txt
 
-      - name: List outputs
+          {
+            echo "CMCC XR30 flashing guide"
+            echo ""
+            echo "modern-itb:"
+            echo "  Use the modern-itb BL2 and modern-itb FIP together."
+            echo "  Target firmware: OpenWrt/ImmortalWrt ubootmod All-in-FIT/ITB."
+            echo ""
+            echo "legacy-114m-raw:"
+            echo "  Use the legacy-114m-raw BL2 and legacy-114m-raw FIP together."
+            echo "  Target firmware: traditional raw MTD/bin layout, 114M UBI."
+            echo ""
+            echo "Both bootloader variants are built without NMBM."
+            echo "Do not mix BL2/FIP from different layouts."
+          } > release/FLASH_GUIDE.txt
+
+          cat > release/BUILD_INFO.txt <<EOF
+board=cmcc_xr30
+soc=mt7981
+version=$VERSION
+requested_variants=$VARIANTS
+built_variants=$actual_variant_list
+source_sha=$SHORT_SHA
+source_repo=https://github.com/Yuzhii0718/bl-mt798x-dhcpd
+nmbm=disabled
+modern_itb=VARIANT=ubootmod
+legacy_114m_raw=VARIANT=nonmbm
+EOF
+
+          find release -maxdepth 1 -type f \( -name '*.bin' -o -name '*.img' \) -print0 |
+            xargs -0 sha256sum > release/sha256sums.txt
+
+          echo "date=$BUILD_DATE" >> "$GITHUB_OUTPUT"
+          echo "time=$BUILD_TIME" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: List release assets
         run: |
           set -euo pipefail
-          ls -lh output/
-          cat output/BUILD_INFO.txt
-          cat output/sha256sums.txt
+          ls -lh release/
+          echo '--- BUILD_INFO ---'
+          cat release/BUILD_INFO.txt
+          echo '--- SHA256SUMS ---'
+          cat release/sha256sums.txt
 
-      - name: Upload artifact
+      - name: Upload dated artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cmcc-xr30-${{ inputs.version }}-${{ inputs.variants }}-${{ github.run_number }}
-          path: output/*
+          name: CMCC-XR30-${{ steps.package.outputs.date }}${{ steps.package.outputs.time }}-${{ inputs.version }}-${{ inputs.variants }}-r${{ github.run_number }}
+          path: release/*
           if-no-files-found: error
           retention-days: 90
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release == true }}
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.package.outputs.release_tag }}
+          name: CMCC XR30 ${{ steps.package.outputs.date }}${{ steps.package.outputs.time }} ${{ inputs.version }} ${{ inputs.variants }}
+          body_path: release/RELEASE_NOTES.txt
+          files: release/*
+          fail_on_unmatched_files: true
